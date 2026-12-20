@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link Queue Player</title>
+<style>
+:root{--bg:#f6f4ef;--card:#fffdf8;--ink:#1c1b19;--mute:#76726a;--line:#e3dfd5;--acc:#e8431c;--acc-ink:#fff;--chip:#efebe1}
+@media (prefers-color-scheme:dark){:root{--bg:#14130f;--card:#1d1c17;--ink:#f1eee6;--mute:#9a958a;--line:#2e2c25;--acc:#ff5a36;--acc-ink:#1a0a05;--chip:#26241e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:28px 18px 120px}
+h1{font-size:clamp(26px,5vw,38px);line-height:1.05;margin:0 0 6px;letter-spacing:-.03em}
+h1 span{color:var(--acc)}
+.sub{color:var(--mute);margin:0 0 18px}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:10px;padding:8px 13px;cursor:pointer}
+button:hover{border-color:var(--mute)}
+button.on{background:var(--acc);color:var(--acc-ink);border-color:transparent}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.note{font-size:13px;color:var(--mute)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Link <span>Queue</span> Player</h1>
+<p class="sub">Paste a YouTube link anywhere on this page. It joins the queue, and the queue plays on its own.</p>
+
+<style>
+#dock{background:#000;border-radius:16px;overflow:hidden;border:1px solid var(--line);position:relative}
+#dock .ratio{aspect-ratio:16/9;width:100%}
+#dock iframe,#dock #yt{width:100%;height:100%;display:block}
+#dock.mini{position:fixed;right:16px;bottom:16px;width:min(340px,70vw);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+#now{display:flex;gap:10px;align-items:center;justify-content:space-between;margin:10px 0 0;flex-wrap:wrap}
+#title{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ctl{display:flex;gap:6px;flex-wrap:wrap}
+.holder{display:grid;place-items:center;aspect-ratio:16/9;color:#999;background:#0b0b0b;text-align:center;padding:20px}
+</style>
+<div id="dock"><div class="ratio" id="ratio"><div class="holder" id="holder">Loading player…</div></div></div>
+<div id="now">
+  <span id="title" class="note">Nothing playing yet</span>
+  <div class="ctl">
+    <button id="prev" title="Previous">⏮</button>
+    <button id="next" title="Next">⏭</button>
+    <button id="loop" title="Loop the queue">🔁 Loop</button>
+    <button id="mini" title="Dock the player in the corner">Mini</button>
+  </div>
+</div>
+
+<style>
+.add{display:flex;gap:8px;margin:18px 0 6px}
+.add input{flex:1;min-width:0;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:10px 12px;font:15px ui-sans-serif,system-ui,sans-serif}
+</style>
+<div class="add">
+  <input id="box" placeholder="Paste a link here, or anywhere on the page (Ctrl/⌘+V)" aria-label="YouTube link">
+  <button id="addbtn" class="on">Add</button>
+</div>
+<div class="note" id="msg" role="status">&nbsp;</div>
+
+<style>
+.head{display:flex;align-items:center;justify-content:space-between;margin:22px 0 10px}
+.head h2{margin:0;font-size:19px}
+ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+li{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px 10px 6px 6px;cursor:pointer}
+li.cur{border-color:var(--acc);box-shadow:inset 3px 0 0 var(--acc)}
+li img{width:96px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:var(--chip);flex:none}
+.meta{flex:1;min-width:0}
+.meta b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.meta span{font-size:13px;color:var(--mute)}
+li button{padding:4px 9px;font-weight:500}
+.empty{text-align:center;color:var(--mute);padding:34px 12px;border:1px dashed var(--line);border-radius:12px}
+</style>
+<div class="head"><h2>Queue <span class="note" id="count"></span></h2>
+  <div class="ctl"><button id="shuf">Shuffle</button><button id="clear">Clear</button></div>
+</div>
+<ol id="list"></ol>
+<div class="empty" id="empty">Queue is empty. Paste a link to start.</div>
+</div>
+
+<script>
+const KEY='linkqueue.player.v1', IDRE=/^[A-Za-z0-9_-]{11}$/;
+const $=i=>document.getElementById(i);
+let q=[], cur=-1, idle=true, loop=false, player=null, ready=false, pendingPlay=null;
+
+try{const s=JSON.parse(localStorage.getItem(KEY)||'{}');if(Array.isArray(s.q))q=s.q.filter(x=>IDRE.test(x.id));loop=!!s.loop}catch(e){}
+
+function extract(tok){
+  tok=tok.trim().replace(/^[<("'\[]+|[>)"'\],.;]+$/g,'');
+  if(!tok)return null;
+  if(IDRE.test(tok))return tok;
+  let u;try{u=new URL(/^https?:\/\//i.test(tok)?tok:'https://'+tok)}catch(e){return null}
+  const h=u.hostname.replace(/^(www|m|music)\./,'');
+  if(h==='youtu.be'){const s=u.pathname.split('/')[1];return IDRE.test(s||'')?s:null}
+  if(h==='youtube.com'||h==='youtube-nocookie.com'){
+    const v=u.searchParams.get('v');if(v&&IDRE.test(v))return v;
+    const m=u.pathname.match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})/);if(m)return m[1];
+  }
+  return null;
+}
+
+function say(t){$('msg').textContent=t||'\u00a0'}
+
+function addText(text){
+  const toks=text.split(/[\s,]+/).filter(Boolean);
+  let added=[],dupes=0,bad=0;
+  for(const t of toks){
+    const id=extract(t);
+    if(!id){bad++;continue}
+    if(q.some(x=>x.id===id)){dupes++;continue}
+    const it={id,title:'',author:''};q.push(it);added.push(it);fetchTitle(it);
+  }
+  const p=[];
+  if(added.length)p.push(`Added ${added.length}`);
+  if(dupes)p.push(`${dupes} already in queue`);
+  if(bad)p.push(`${bad} not recognised`);
+  say(p.join(' · '));
+  if(added.length&&idle)playIndex(q.indexOf(added[0]));
+  else render();
+}
+
+function fetchTitle(it){
+  fetch('https://www.youtube.com/oembed?format=json&url='+encodeURIComponent('https://www.youtube.com/watch?v='+it.id))
+    .then(r=>r.ok?r.json():Promise.reject()).then(j=>{it.title=j.title;it.author=j.author_name;render()}).catch(()=>{});
+}
+
+function playIndex(i){
+  if(i<0||i>=q.length)return;
+  cur=i;idle=false;render();
+  if(ready)player.loadVideoById(q[i].id);else pendingPlay=q[i].id;
+}
+function next(auto){
+  if(!q.length)return;
+  if(cur+1<q.length)playIndex(cur+1);
+  else if(loop)playIndex(0);
+  else if(auto){idle=true;render()}
+}
+function prev(){if(cur>0)playIndex(cur-1);else if(q.length)playIndex(0)}
+
+function render(){
+  const ol=$('list');ol.innerHTML='';
+  q.forEach((it,i)=>{
+    const li=document.createElement('li');if(i===cur)li.className='cur';
+    li.innerHTML='<img alt=""><div class="meta"><b></b><span></span></div><button aria-label="Remove">✕</button>';
+    li.querySelector('img').src='https://i.ytimg.com/vi/'+it.id+'/mqdefault.jpg';
+    li.querySelector('b').textContent=it.title||('youtu.be/'+it.id);
+    li.querySelector('span').textContent=(i===cur?'▶ Now playing · ':'')+(it.author||'');
+    li.onclick=()=>playIndex(i);
+    li.querySelector('button').onclick=e=>{e.stopPropagation();remove(i)};
+    ol.appendChild(li);
+  });
+  $('empty').hidden=q.length>0;
+  $('count').textContent=q.length?`· ${q.length}`:'';
+  $('loop').classList.toggle('on',loop);
+  const c=q[cur];$('title').textContent=c?(c.title||c.id):'Nothing playing yet';
+  document.title=c&&c.title?c.title+' – Link Queue':'Link Queue Player';
+  try{localStorage.setItem(KEY,JSON.stringify({q,loop}))}catch(e){}
+}
+function remove(i){
+  const wasCur=i===cur;q.splice(i,1);
+  if(i<cur)cur--;
+  else if(wasCur){
+    if(q.length&&cur<q.length)playIndex(cur);
+    else{cur=-1;idle=true;if(ready)player.stopVideo();render()}
+    return;
+  }
+  render();
+}
+
+// YouTube player
+function mountPlayer(){
+  $('ratio').innerHTML='<div id="yt"></div>';
+  const vars={autoplay:1,playsinline:1,rel:0};
+  if(location.protocol.startsWith('http'))vars.origin=location.origin;
+  player=new YT.Player('yt',{width:'100%',height:'100%',playerVars:vars,events:{
+    onReady(){ready=true;if(pendingPlay){player.loadVideoById(pendingPlay);pendingPlay=null}else if(cur>=0&&q[cur]){player.cueVideoById(q[cur].id)}},
+    onStateChange(e){if(e.data===YT.PlayerState.ENDED)next(true)},
+    onError(){say('That video can\u2019t be played here, skipping…');setTimeout(()=>next(true),1200)}
+  }});
+}
+window.onYouTubeIframeAPIReady=mountPlayer;
+const s=document.createElement('script');s.src='https://www.youtube.com/iframe_api';
+s.onerror=()=>{$('holder').textContent='Couldn\u2019t load the YouTube player. Check your connection.'};
+document.head.appendChild(s);
+
+// UI
+document.addEventListener('paste',e=>{
+  const t=(e.clipboardData||window.clipboardData).getData('text');
+  if(!t)return;
+  e.preventDefault();addText(t);$('box').value='';
+});
+$('addbtn').onclick=()=>{addText($('box').value);$('box').value=''};
+$('box').addEventListener('keydown',e=>{if(e.key==='Enter'){addText($('box').value);$('box').value=''}});
+$('prev').onclick=prev;$('next').onclick=()=>next(false);
+$('loop').onclick=()=>{loop=!loop;render()};
+$('mini').onclick=()=>{const m=$('dock').classList.toggle('mini');$('mini').classList.toggle('on',m);$('mini').textContent=m?'Expand':'Mini'};
+$('shuf').onclick=()=>{
+  const curItem=q[cur];
+  for(let i=q.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[q[i],q[j]]=[q[j],q[i]]}
+  cur=curItem?q.indexOf(curItem):-1;render();
+};
+$('clear').onclick=()=>{q=[];cur=-1;idle=true;if(ready)player.stopVideo();render()};
+q.filter(x=>!x.title).forEach(fetchTitle);
+render();
+</script>
+</body>
+</html>
